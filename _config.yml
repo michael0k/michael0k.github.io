@@ -135,9 +135,9 @@ author:
     - label: "GitHub"
       icon: "fab fa-fw fa-github"
       url: "https://github.com/michael0k"
-    - label: "LinkedIn"
-      icon: "fab fa-fw fa-linkedin"
-      url: " https://www.linkedin.com/in/michael-o-45ab88249/"
+    #- label: "LinkedIn"
+    #  icon: "fab fa-fw fa-linkedin"
+    #  url: " https://www.linkedin.com/"
 
 
 # Site Footer
