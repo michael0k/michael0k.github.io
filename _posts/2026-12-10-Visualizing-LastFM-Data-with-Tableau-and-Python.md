@@ -25,7 +25,7 @@ My Navidrome instance is linked to my LastFM account, so anything I listen to fr
 ### Tools Utilized 
 
 1. **Data collection:** [LastFM data export](https://lastfm.ghan.nl/export/), [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API) via [musicbrainzngs](https://python-musicbrainzngs.readthedocs.io/en/v0.7.1/)
-2. **Processing:** Python, pandas, Jupyter Notebook
+2. **Processing:** Python, [pandas](https://pandas.pydata.org/docs/), Jupyter Notebook
 3. **Visualization:** Tableau Public
 
 ### Pulling Data from MusicBrainz
@@ -44,11 +44,11 @@ The functions in the code above are mostly a way of walking down these dictionar
 ## Data Preprocessing
 
 ```python
-!uv pip install musicbrainzngs pandas matplotlib seaborn tqdm
-import re
+!uv pip install musicbrainzngs pandas matplotlib seaborn tqdm requests
 import json 
 import os
 import csv 
+import re
 import time
 import datetime as dt
 import calendar
@@ -57,6 +57,8 @@ import matplotlib.pyplot as plt
 import seaborn as sns 
 import numpy as np
 import musicbrainzngs as mbz
+import hashlib,unicodedata
+import pandas as pd
 import socket
 import requests
 from tqdm.auto import tqdm
@@ -65,9 +67,9 @@ from tqdm.auto import tqdm
 
 ```python
 df = pd.read_csv("lastfm/Dec_2026/recenttracks-<username>-<unix-timestamp>.csv")
-#restrict to 2026
 df['utc_time'] = pd.to_datetime(arg=df["utc_time"], utc=True)
-df = df[df.utc_time.dt.year == 2026]
+df["utc_time"] = df["utc_time"].dt.tz_convert("America/New_York")
+df = df[df.utc_time.dt.year == 2026] #restrict to 2026
 
 df.loc[df.artist=='Крода','artist'] = "Kroda"
 ```
@@ -85,7 +87,13 @@ To avoid having one wide table with redundant values, I created supporting looku
 The function `assign_ids` uses the MBID as the primary key when one exists. If a name appears with an MBID on some scrobbles and without one on others, every row for that name adopts the MBID, so one artist doesn't end up split across two keys. Otherwise it builds an ID by calling `local_id`, which joins a prefix (`a`: artist, `r`: release/album, `t`: track) to the first 12 characters of a SHA-1 hash. The hash is generated from the *normalized* name: the text is converted to a standard Unicode form, lowercased, and stripped of extra whitespace, so that "Nunslaughter" and "nunslaughter " resolve to the same ID. 
 
 Albums and tracks are only meaningful within their parent, so their hashes also include the parent's ID (artist for albums, album for tracks). This keeps two artists' self-titled albums from colliding. Because locally generated IDs aren't valid UUIDs, they fail my `valid_mbid` check, and the MusicBrainz lookups skip them automatically. 
+
 ```python
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+def valid_mbid(x):
+    return isinstance(x, str) and bool(UUID_RE.match(x.strip()))
+
 def norm(s):
     if pd.isna(s):
         return ""
@@ -215,11 +223,6 @@ This method isn't faultless, I observed that Nunslaughter's Hells Unholy Fire wa
 
 ```python
 df["genre"] = None
-
-UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-
-def valid_mbid(x):
-    return isinstance(x, str) and bool(UUID_RE.match(x.strip()))
 
 def top_tag(tag_list):
     if not tag_list:
@@ -384,7 +387,7 @@ df["location"] = df.artist.map(country_cache)
 ```
 
 
-### Cover Art Urls 
+### Cover Art URLs 
 
 These URLs will be used to display a select number of album covers in our Tableau dashboard. I only retrieved the top 3 albums for each of my top 5 artists of 2026. 
 
@@ -423,7 +426,7 @@ print(df_covers["final_url"].isna().sum(),"failed")
 ```
 0 failed
 
-### Exporting Our Dataframes 
+### Exporting The Dataframes 
 
 ```python 
 df_artists = df[["artist_id","artist","artist_mbid","location"]].drop_duplicates().reset_index(drop=True)
@@ -520,23 +523,86 @@ df_streams.plot(kind='line',
 plt.tight_layout()
 plt.savefig("topartists_percofstreams.png")
 plt.show()
-    
-artist_count_99 = df_streams.index[df_streams["Percentage of Streams"] >= 99.00].min() # get me the number of top artists where we break the 99.90% of streams threshold
+# get me the number of top artists where we break the 99.00% of streams threshold
+artist_count_99 = df_streams.index[df_streams["Percentage of Streams"] >= 99.00].min() 
 perc_of_artists = (artist_count_99/artist_total) * 100
 
-print(f"Our top {artist_count_99} artists, make up {perc_of_artists:.2f}% of my artists\n{perc_of_artists:.2f}% of my artists account for ~99% of my streams")
+print(f"My top {artist_count_99} artists, make up {perc_of_artists:.2f}% of my artists\nThose {perc_of_artists:.2f}% of my artists account for ~99% of my streams")
 ```
 
 ![image-center](/assets/images/2026-12-10_LastFM/topartists_percofstreams.png){: .align-center}
 
+    My top 200 artists, make up 66.01% of my artists
+    Those 66.01% of my artists account for ~99% of my streams
 
+
+### Overall Plays by Hour
+
+What are the cumulative plays per hour in the year ? 
+
+```python
+df2.groupby("hour")["track_id"].count().plot(kind="line",
+                                             ylabel= "Plays",
+                                             xlabel="Hour",
+                                             color="indigo",
+                                             alpha=0.5,
+                                             title="Overall Streams Per Hour",
+                                             xticks=range(0,24,2),
+                                             marker='o'
+                                            )
+plt.tight_layout()
+plt.show()
+```
+
+![image-center](/assets/images/2026-12-10_LastFM/overall_plays_per_hour.png){: .align-center}
+
+### Average Plays Per Hour 
+
+```python
+df2 = df.copy()
+df2["hour"] = df2["utc_time"].dt.hour
+df2["day"] = df2["utc_time"].dt.day_of_year
+
+df3 = df2[["hour","day","track_id"]] 
+df3 = df3.groupby(["day","hour"],as_index=False).count()
+pivot_table = df3.pivot_table(columns="hour",index="day")
+#reindex to represent the full 365 days in a year
+pivot_table = pivot_table.reindex(index=range(1,366),fill_value=0)
+#replace missing values with 0 so that denominator in mean() corresponds to full days of year
+pivot_table = pivot_table.fillna(0)
+pivot_table["track_id"].mean().plot(kind = 'line',
+                        xlabel='Hour',
+                        ylabel='Average Plays',
+                        xticks= range(0,24,2),
+                        title='Average Plays Per Hour',
+                        color='indigo',
+                        alpha=0.5,
+                        marker='o'
+                       )
+plt.tight_layout()
+plt.show()
+```
+
+![image-center](/assets/images/2026-12-10_LastFM/avg_plays_per_hour.png){: .align-center}
+
+The hour with the highest average number of plays is 7, which we can confirm below. 
+
+```python
+max_hour = pivot_table["track_id"].mean().idxmax()
+max_plays = pivot_table["track_id"].mean().max()
+print(f"The hour with the highest avg number of plays is {max_hour} , with a value of {max_plays:.2f} plays.")
+```
+`The hour with the highest avg number of plays is 7 , with a value of 5.65 plays.`
+
+>**Remark.** When we don't reindex the pivot table to include all days in the year, we get an average value of 6.17 plays. 
+{:.notice--primary}
 
 ## Tableau Dashboard
 
 ### The Data Model
 ![image-center](/assets/images/2026-12-10_LastFM/tableau_data_model.png){: .align-center}
 
-**master_table:** our main dataframe with `utc_time`, `artist_id`,`artist_mbid`,`album_id`,`album_mbid`, `, etc. 
+**master_table:** `uts`,`utc_time`,`artist_id`,`artist_mbid`,`album_id`,`album_mbid`,`track_id`,`track_mbid`
 
 **artists:** `artist_id`, `artist`, `artist_mbid`, `location`
 
